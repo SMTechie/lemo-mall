@@ -15,6 +15,9 @@ export async function markOrderPaid(orderId: string, paymentReference?: string) 
 
     if (!existing) throw new Error("Order not found");
     if (existing.status !== "PENDING") return { order: existing, shouldSendConfirmation: false };
+    // Claim the order in this transaction before issuing tickets or changing coupon use.
+    const claimed = await tx.order.updateMany({ where: { id: existing.id, status: 'PENDING' }, data: { status: existing.balanceDueCents > 0 ? 'PARTIALLY_PAID' : 'PAID' } });
+    if (claimed.count !== 1) return { order: existing, shouldSendConfirmation: false };
 
     const createdTickets = [];
     for (const item of existing.items.filter((entry) => entry.type === "TICKET")) {
@@ -123,6 +126,8 @@ export async function releaseReservedInventory(orderId: string) {
     });
 
     if (!order || order.status !== "PENDING") return;
+    const claimed = await tx.order.updateMany({ where: { id: order.id, status: 'PENDING' }, data: { status: 'FAILED' } });
+    if (claimed.count !== 1) return;
 
     for (const item of order.items as OrderItem[]) {
       if (item.type === "PRODUCT" && item.productId) {

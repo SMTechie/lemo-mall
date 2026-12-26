@@ -1,6 +1,8 @@
 import { getToken } from "next-auth/jwt";
 import { type NextRequest, NextResponse } from "next/server";
 
+import { getAuthSecret } from "@/lib/auth-secret";
+
 function redirectUrl(req: NextRequest, path: string) {
   const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
   const protocol = req.headers.get("x-forwarded-proto") ?? req.nextUrl.protocol.replace(":", "") ?? "https";
@@ -14,10 +16,8 @@ function redirectUrl(req: NextRequest, path: string) {
 
 export default async function proxy(req: NextRequest) {
   const { nextUrl } = req;
-  const token = await getToken({
-    req,
-    secret: process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "development-only-secret-change-before-deploy"
-  });
+  const secret = getAuthSecret();
+  const token = secret ? await getToken({ req, secret }) : null;
 
   if (nextUrl.pathname.startsWith("/admin")) {
     if (!token) return NextResponse.redirect(redirectUrl(req, "/login"));

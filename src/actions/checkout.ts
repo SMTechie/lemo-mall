@@ -92,15 +92,21 @@ export async function createCheckoutAction(_: CheckoutState, formData: FormData)
       }
 
       const subtotalCents = orderItems.reduce((sum, item) => sum + Number(item.totalPriceCents), 0);
+      if (discount) await tx.$queryRaw`SELECT id FROM "DiscountCode" WHERE id = ${discount.id} FOR UPDATE`;
+      // Pending checkouts reserve a coupon use until paid or released.
+      const currentDiscount = discount ? await tx.discountCode.findUnique({ where: { id: discount.id } }) : null;
+      const reservedUses = currentDiscount ? await tx.order.count({ where: { discountCodeId: currentDiscount.id, status: 'PENDING' } }) : 0;
       const validDiscount =
-        discount &&
-        discount.active &&
-        (!discount.expiresAt || discount.expiresAt > new Date()) &&
-        (!discount.usageLimit || discount.usedCount < discount.usageLimit);
-      const discountCents = validDiscount
-        ? discount.type === "PERCENTAGE"
-          ? Math.floor((subtotalCents * discount.value) / 100)
-          : Math.min(discount.value, subtotalCents)
+        currentDiscount &&
+        currentDiscount.active &&
+        (!currentDiscount.startsAt || currentDiscount.startsAt <= new Date()) &&
+        (!currentDiscount.tenantId || currentDiscount.tenantId === tenant?.id) &&
+        (!currentDiscount.expiresAt || currentDiscount.expiresAt > new Date()) &&
+        (currentDiscount.usageLimit == null || currentDiscount.usedCount + reservedUses < currentDiscount.usageLimit);
+      const discountCents = validDiscount && currentDiscount
+        ? currentDiscount.type === "PERCENTAGE"
+          ? Math.max(0, Math.min(subtotalCents, Math.floor((subtotalCents * currentDiscount.value) / 100)))
+          : Math.max(0, Math.min(currentDiscount.value, subtotalCents))
         : 0;
       const ticketQuantity = items.filter((item) => item.kind === "ticket").reduce((sum, item) => sum + item.quantity, 0);
       const platformFeeCents = platformFee(subtotalCents, tenant?.platformFeeBps, tenant?.fixedTicketFeeCents, ticketQuantity);
@@ -122,7 +128,7 @@ export async function createCheckoutAction(_: CheckoutState, formData: FormData)
           platformFeeCents,
           totalCents,
           balanceDueCents,
-          discountCodeId: validDiscount ? discount.id : undefined,
+          discountCodeId: validDiscount && currentDiscount ? currentDiscount.id : undefined,
           items: { create: orderItems },
           installments:
             paymentMode === "DEPOSIT"

@@ -9,6 +9,19 @@ export const dynamic = "force-dynamic";
 const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"]);
 const maxFileSize = 5 * 1024 * 1024;
 const maxFiles = 8;
+function matchesFileType(data: Buffer, mime: string) {
+  const starts = (signature: number[]) => data.subarray(0, signature.length).equals(Buffer.from(signature));
+  switch (mime) {
+    case "application/pdf": return data.subarray(0, 5).toString("ascii") === "%PDF-";
+    case "image/jpeg": return starts([255,216,255]);
+    case "image/png": return starts([137,80,78,71,13,10,26,10]);
+    case "image/webp": return data.length >= 12 && data.subarray(0,4).toString("ascii") === "RIFF" && data.subarray(8,12).toString("ascii") === "WEBP";
+    case "image/gif": return ["GIF87a","GIF89a"].includes(data.subarray(0,6).toString("ascii"));
+    case "image/avif": return data.length >= 12 && data.subarray(4,8).toString("ascii") === "ftyp" && ["avif","avis"].includes(data.subarray(8,12).toString("ascii"));
+    default: return false;
+  }
+}
+
 
 export async function POST(req: Request) {
   const session = await auth();
@@ -39,6 +52,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `${file.name} is larger than 5MB.` }, { status: 400 });
     }
 
+    const data = Buffer.from(await file.arrayBuffer());
+    if (!matchesFileType(data, file.type)) return NextResponse.json({ error: 'Image content does not match file type.' }, { status: 400 });
     const image = await prisma.imageAsset.create({
       data: {
         tenantId,
@@ -46,7 +61,7 @@ export async function POST(req: Request) {
         filename: file.name,
         mimeType: file.type,
         size: file.size,
-        data: Buffer.from(await file.arrayBuffer())
+        data
       },
       select: {
         id: true,

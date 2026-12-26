@@ -1,11 +1,26 @@
 import NextAuth from "next-auth";
+import { randomBytes } from "node:crypto";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { loginSchema } from "@/lib/validators";
 import { getUserAccess } from "@/lib/permissions";
 
-const authSecret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "development-only-secret-change-before-deploy";
+import { getAuthSecret } from '@/lib/auth-secret';
+
+const loginAttempts = new Map<string, { count: number; expires: number }>();
+function allowLogin(key: string, max: number, windowMs: number) {
+  const now = Date.now();
+  if (loginAttempts.size > 1000) for (const [k, v] of loginAttempts) if (v.expires <= now) loginAttempts.delete(k);
+  let entry = loginAttempts.get(key);
+  if (!entry || entry.expires <= now) {
+    entry = { count: 0, expires: now + windowMs };
+    loginAttempts.set(key, entry);
+  }
+  return ++entry.count <= max;
+}
+
+const authSecret = getAuthSecret();
 
 function productionBaseUrl(baseUrl: string) {
   const vercelUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
@@ -17,7 +32,7 @@ function productionBaseUrl(baseUrl: string) {
 }
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  secret: authSecret,
+  secret: authSecret ?? randomBytes(32).toString("hex"),
   trustHost: true,
   session: { strategy: "jwt" },
   pages: {
@@ -32,7 +47,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       },
       authorize: async (credentials) => {
         const parsed = loginSchema.safeParse(credentials);
-        if (!parsed.success) return null;
+        if (!authSecret || !parsed.success || !allowLogin('global', 200, 60_000) || !allowLogin('account:'+parsed.data.email.trim().toLowerCase(),10,15*60_000)) return null;
 
         const user = await prisma.user.findUnique({
           where: { email: parsed.data.email }
